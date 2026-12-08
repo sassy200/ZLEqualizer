@@ -13,7 +13,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: false
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Fetch submodules (forced HTTPS, with retries)
         run: |
@@ -54,14 +54,25 @@ jobs:
 
       - name: Package unsigned IPA
         run: |
-          APP=$(find build-ios -name "*.app" -type d -not -path "*/PlugIns/*" | head -n 1)
-          if [ -z "$APP" ]; then echo "No .app found"; exit 1; fi
-          echo "App: $APP"
-          if [ -d "$APP/PlugIns" ]; then
-            echo "AUv3 extension(s):"; ls "$APP/PlugIns"
-          else
-            echo "WARNING: no PlugIns folder - the AUv3 extension was not embedded"
-          fi
+          echo "All .app bundles found:"
+          find build-ios -name "*.app" -type d -not -path "*/CMakeFiles/*" -not -path "*/PlugIns/*"
+          APP=""
+          while IFS= read -r CAND; do
+            if ls "$CAND"/PlugIns/*.appex >/dev/null 2>&1; then APP="$CAND"; break; fi
+          done < <(find build-ios -path "*_artefacts*" -name "*.app" -type d -not -path "*/CMakeFiles/*" -not -path "*/PlugIns/*")
+          if [ -z "$APP" ]; then echo "No app containing an AUv3 extension was found"; exit 1; fi
+          echo "Using app: $APP"
+          echo "AUv3 extension(s):"; ls "$APP/PlugIns"
+          for PL in "$APP/Info.plist" "$APP"/PlugIns/*.appex/Info.plist; do
+            echo "== $PL"
+            for KEY in CFBundleIdentifier CFBundleExecutable CFBundleShortVersionString CFBundleVersion CFBundleName; do
+              VAL=$(/usr/libexec/PlistBuddy -c "Print :$KEY" "$PL" 2>/dev/null || true)
+              echo "$KEY = $VAL"
+              if [ -z "$VAL" ] || [[ "$VAL" == *'$('* ]]; then echo "ERROR: $KEY missing or unresolved"; exit 1; fi
+            done
+          done
+          EXE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
+          test -f "$APP/$EXE" || { echo "ERROR: app executable missing"; exit 1; }
           mkdir -p ipa/Payload
           cp -R "$APP" ipa/Payload/
           (cd ipa && zip -qry ../ZLEqualizer-AUv3-unsigned.ipa Payload)
