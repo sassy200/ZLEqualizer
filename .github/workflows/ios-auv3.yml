@@ -1,0 +1,91 @@
+# Builds ZL Equalizer as an iPadOS AUv3 (inside its standalone host app)
+# and packages it as an unsigned .ipa for sideloading with SideStore/AltStore.
+#
+# Put this file in your fork of https://github.com/ZL-Audio/ZLEqualizer at:
+#   .github/workflows/ios-auv3.yml
+# Then: Actions tab -> "Build iPadOS AUv3" -> Run workflow.
+
+name: Build iPadOS AUv3
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+          fetch-depth: 1
+
+      - name: Fetch submodules (forced HTTPS, with retries)
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git config --global url."https://github.com/".insteadOf "ssh://git@github.com/" --add
+          git submodule sync --recursive
+          for i in 1 2 3; do
+            git submodule update --init --recursive --depth 1 --jobs 4 && break
+            echo "Submodule fetch failed (attempt $i), retrying..."
+            sleep 10
+          done
+          git submodule status --recursive
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Configure for iOS
+        run: |
+          cmake -B build-ios -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DKFR_ENABLE_MULTIARCH=OFF \
+            -DZL_JUCE_FORMATS="AUv3;Standalone" \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY="" \
+            .
+
+      - name: Build
+        run: |
+          cmake --build build-ios --config Release -- \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            -quiet
+
+      - name: Package unsigned IPA
+        run: |
+          APP=$(find build-ios -name "*.app" -type d -not -path "*/PlugIns/*" | head -n 1)
+          if [ -z "$APP" ]; then echo "No .app found"; exit 1; fi
+          echo "App: $APP"
+          if [ -d "$APP/PlugIns" ]; then
+            echo "AUv3 extension(s):"; ls "$APP/PlugIns"
+          else
+            echo "WARNING: no PlugIns folder - the AUv3 extension was not embedded"
+          fi
+          mkdir -p ipa/Payload
+          cp -R "$APP" ipa/Payload/
+          (cd ipa && zip -qry ../ZLEqualizer-AUv3-unsigned.ipa Payload)
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZLEqualizer-AUv3-unsigned
+          path: ZLEqualizer-AUv3-unsigned.ipa
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            build-ios/CMakeFiles/CMakeOutput.log
+            build-ios/CMakeFiles/CMakeError.log
+            build-ios/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: ignore
